@@ -30,13 +30,17 @@ async function main() {
       // Display tokens immediately as Ollama generates them
       let started = false;
 
-      const response = await askQuestion(prompt, (token) => {
-        if (!started) {
-          process.stdout.write("\n\x1b[1;34mResponse:\x1b[0m ");
-          started = true;
-        }
-        process.stdout.write(token);
-      }, messageHistory);
+      const response = await askQuestion(
+        prompt,
+        (token) => {
+          if (!started) {
+            process.stdout.write("\n\x1b[1;34mResponse:\x1b[0m ");
+            started = true;
+          }
+          process.stdout.write(token);
+        },
+        messageHistory,
+      );
 
       // store message history
       messageHistory = response.messageHistory;

@@ -23,6 +23,7 @@ This assumes you already have `npm` and `winget` installed. See the Wiki for hel
 This requires fewer installations than Mac because Docker Desktop bundles the Docker CLI, Docker Compose, and the Docker engine. However, it does require you to start the Linux VM that Docker Engine needs from the Docker Desktop GUI instead of from command line.
 
 In the directory of the Git repository:
+
 ```powershell
 npm install
 winget install Ollama.Ollama.Portable --source winget
@@ -40,12 +41,13 @@ npm run ingest
 <details>
   <summary>PowerShell not recognizing your commands?</summary>
 
-  If you get an error message similar to <em>"The term '\<cmd\>' is not recognized as the name of a cmdlet, function, script file, or operable 
+If you get an error message similar to <em>"The term '\<cmd\>' is not recognized as the name of a cmdlet, function, script file, or operable
 program"</em>, but you know you installed the tool, try updating your shell's path with the following command:
 
-  ```powershell
-  $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-  ```
+```powershell
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+```
+
 </details>
 
 ## How to test the pipeline
