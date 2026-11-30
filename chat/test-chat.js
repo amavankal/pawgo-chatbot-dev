@@ -45,10 +45,8 @@ async function main() {
       // store message history
       messageHistory = response.messageHistory;
 
-      process.stdout.write("\n\n");
-
-      // Display only source URLs
-      process.stdout.write("\x1b[1;34mSources used:\x1b[0m\n");
+      // Display only unique source URLs
+      process.stdout.write("\n\n\x1b[1;34mSources used:\x1b[0m\n");
 
       const uniqueUrls = [
         ...new Set(
@@ -62,12 +60,11 @@ async function main() {
 
       process.stdout.write("\n");
 
-      // Display generation time only once
-      console.log(
-        "\x1b[1;34mGeneration Time:\x1b[0m",
-        response.time.toFixed(2),
-        "seconds\n",
-      );
+      // Display time metrics
+      for (let metric in response.times)
+        process.stdout.write(
+          `\x1b[1;34m${`${metric}:`.padEnd(20, " ")}\x1b[0m ${response.times[metric].toFixed(2)} seconds\n`,
+        );
     } catch (error) {
       console.error("\nChatbot error:", error.message);
     }

@@ -36,7 +36,13 @@ const DOCUMENT_FORMAT = (
  *     url: string,
  *     text: string
  *   }[],
- *   time: float
+ *   times: { (all in seconds)
+ *     embedTime: float,
+ *     dbQueryTime: float,
+ *     ttft: float, (time to first token)
+ *     chatGenerationTime: float,
+ *     runTime: float
+ *   }
  *   messageHistory: [
  *    {
  *      role: "system" | "user" | "assistant",
@@ -50,6 +56,9 @@ const DOCUMENT_FORMAT = (
  *  - the last message object is the chatbot's most recent response
  */
 export async function askQuestion(prompt, onToken, messageHistory = null) {
+  // START EMBEDDING / OVERALL TIMER
+  const embedStart = performance.now();
+
   // 1: embed question
   const embedding = await requestJSON(OLLAMA_URL + "/api/embed", {
     method: "POST",
@@ -61,6 +70,12 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
       truncate: false,
     }),
   });
+
+  // END EMBEDDING TIMER
+  const embedTime = (performance.now() - embedStart) / 1000;
+
+  // START QUERYING TIMER
+  const queryStart = performance.now();
 
   // 2: query Qdrant to find relevant context DEBUG
   const context = await requestJSON(
@@ -75,6 +90,9 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
       }),
     },
   );
+
+  // END QUERY TIMER
+  const dbQueryTime = (performance.now() - queryStart) / 1000;
 
   // 3: construct message history, including system prompt
   let messages = [
@@ -104,7 +122,8 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
   // 4: Query Qwen through Ollama with streaming
   console.log("Querying chat model...");
 
-  const startTime = performance.now();
+  const generationStart = performance.now();
+  let ttft = 0;
 
   const llmResponse = await fetch(OLLAMA_URL + "/api/chat", {
     method: "POST",
@@ -137,6 +156,7 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
   let buffer = "";
   let fullResponse = "";
   let doneReason = "";
+  let onTokenCalled = false;
 
   function processLine(line) {
     if (!line.trim()) return;
@@ -149,6 +169,10 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
 
       // Send each piece to the terminal immediately
       if (typeof onToken === "function") {
+        if (!onTokenCalled) {
+          ttft = (performance.now() - generationStart) / 1000;
+          onTokenCalled = true;
+        }
         onToken(token);
       }
     }
@@ -185,7 +209,8 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
     console.warn("\nWarning: The LLM reached its generation limit.");
   }
 
-  const generationTime = (performance.now() - startTime) / 1000;
+  const chatGenerationTime = (performance.now() - generationStart) / 1000;
+  const runTime = (performance.now() - embedStart) / 1000;
 
   // Return the generated response and retrieved sources
   return {
@@ -194,7 +219,13 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
       url: point.payload.source_url,
       text: point.payload.text,
     })),
-    time: generationTime,
+    times: {
+      embedTime: embedTime,
+      dbQueryTime: dbQueryTime,
+      ttft: ttft,
+      chatGenerationTime: chatGenerationTime,
+      runTime: runTime,
+    },
     messageHistory: [
       ...messages.slice(
         // past conversation history, including user's most recent prompt
