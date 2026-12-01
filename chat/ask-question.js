@@ -55,12 +55,20 @@ const DOCUMENT_FORMAT = (
  *    and one chatbot response)
  *  - the last message object is the chatbot's most recent response
  */
-export async function askQuestion(prompt, onToken, messageHistory = null) {
+export async function askQuestion(prompt, onToken, messageHistory = []) {
   // START EMBEDDING / OVERALL TIMER
   const embedStart = performance.now();
 
-  // 1: embed question
-  const embedding = await requestJSON(OLLAMA_URL + "/api/embed", {
+  // clean message history
+  if (!Array.isArray(messageHistory)) messageHistory = [];
+
+  messageHistory = messageHistory.filter(
+    (value) =>
+      typeof value === "object" && "role" in value && "content" in value,
+  );
+
+  // 1: embed user's question
+  const embeddingResponse = await requestJSON(OLLAMA_URL + "/api/embed", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -77,14 +85,14 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
   // START QUERYING TIMER
   const queryStart = performance.now();
 
-  // 2: query Qdrant to find relevant context DEBUG
+  // 2: query Qdrant to find relevant context
   const context = await requestJSON(
     `${QDRANT_URL}/collections/${COLLECTION}/points/query`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        query: embedding.embeddings[0],
+        query: embeddingResponse.embeddings[0],
         with_payload: true,
         limit: MAX_RETRIEVED_DOCUMENTS,
       }),
@@ -100,7 +108,7 @@ export async function askQuestion(prompt, onToken, messageHistory = null) {
       role: "system",
       content: SYSTEM_PROMPT,
     },
-    ...(messageHistory ?? []),
+    ...messageHistory,
     {
       role: "user",
       content: prompt,
