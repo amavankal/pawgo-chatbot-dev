@@ -8,6 +8,10 @@ import {
 } from "../utils/utils.js";
 import { readFile } from "node:fs/promises";
 
+// Max # of interactions to return, including the most recent one
+const MAX_MESSAGE_HISTORY = 3;
+const MAX_RETRIEVED_DOCUMENTS = 3;
+
 const SYSTEM_PROMPT = (
   await readFile(new URL("./context/system-prompt.txt", import.meta.url))
 ).toString();
@@ -17,20 +21,54 @@ const DOCUMENT_FORMAT = (
 
 /**
  * Returns response to prompt from LLM
- * @param prompt string
+ * @param prompt (string) the user's prompt
+ * @param onToken a function that accepts a string. It will be called
+ *  every time a new response token is available from the LLM. (Allows for
+ *  streaming responses)
+ * @param messages an optional array of JUST past user and LLM responses.
+ *  Should not include a system prompt or old context. You shouldn't construct
+ *  this argument yourself, but rather pass in what is returned from previous
+ *  calls to this function.
  * @returns response with following format:
  * {
- *   response: string,
  *   sources: {
  *     id: string,
  *     url: string,
  *     text: string
- *   }[]
+ *   }[],
+ *   times: { (all in seconds)
+ *     embedTime: float,
+ *     dbQueryTime: float,
+ *     ttft: float, (time to first token)
+ *     chatGenerationTime: float,
+ *     runTime: float
+ *   }
+ *   messageHistory: [
+ *    {
+ *      role: "system" | "user" | "assistant",
+ *      content: string,
+ *    }
+ *   ]
  * }
+ *  - messageHistory will contain at most MAX_MESSAGE_HISTORY past interactions,
+ *    including the most recent interaction (an interaction is one user prompt
+ *    and one chatbot response)
+ *  - the last message object is the chatbot's most recent response
  */
-export async function askQuestion(prompt, onToken) {
-  // 1: embed question
-  const embedding = await requestJSON(OLLAMA_URL + "/api/embed", {
+export async function askQuestion(prompt, onToken, messageHistory = []) {
+  // START EMBEDDING / OVERALL TIMER
+  const embedStart = performance.now();
+
+  // clean message history
+  if (!Array.isArray(messageHistory)) messageHistory = [];
+
+  messageHistory = messageHistory.filter(
+    (value) =>
+      typeof value === "object" && "role" in value && "content" in value,
+  );
+
+  // 1: embed user's question
+  const embeddingResponse = await requestJSON(OLLAMA_URL + "/api/embed", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -41,30 +79,44 @@ export async function askQuestion(prompt, onToken) {
     }),
   });
 
-  // 2: query Qdrant to find relevant context DEBUG
+  // END EMBEDDING TIMER
+  const embedTime = (performance.now() - embedStart) / 1000;
+
+  // START QUERYING TIMER
+  const queryStart = performance.now();
+
+  // 2: query Qdrant to find relevant context
   const context = await requestJSON(
     `${QDRANT_URL}/collections/${COLLECTION}/points/query`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        query: embedding.embeddings[0],
+        query: embeddingResponse.embeddings[0],
         with_payload: true,
-        limit: 3, 
+        limit: MAX_RETRIEVED_DOCUMENTS,
       }),
     },
   );
 
-  // 3: construct system prompt
+  // END QUERY TIMER
+  const dbQueryTime = (performance.now() - queryStart) / 1000;
+
+  // 3: construct message history, including system prompt
   let messages = [
     {
       role: "system",
       content: SYSTEM_PROMPT,
     },
+    ...messageHistory,
+    {
+      role: "user",
+      content: prompt,
+    },
     {
       role: "system",
       content:
-        "Retrieved knowledge base content:\n\n" +
+        "Retrieved knowledge base content for user's query:\n\n" +
         context.result.points
           .map((chunk, index) =>
             DOCUMENT_FORMAT.replace("$INDEX$", index + 1)
@@ -73,16 +125,13 @@ export async function askQuestion(prompt, onToken) {
           )
           .join("\n"),
     },
-    {
-      role: "user",
-      content: prompt,
-    },
   ];
-  
+
   // 4: Query Qwen through Ollama with streaming
   console.log("Querying chat model...");
 
-  const startTime = performance.now();
+  const generationStart = performance.now();
+  let ttft = 0;
 
   const llmResponse = await fetch(OLLAMA_URL + "/api/chat", {
     method: "POST",
@@ -115,6 +164,7 @@ export async function askQuestion(prompt, onToken) {
   let buffer = "";
   let fullResponse = "";
   let doneReason = "";
+  let onTokenCalled = false;
 
   function processLine(line) {
     if (!line.trim()) return;
@@ -127,6 +177,10 @@ export async function askQuestion(prompt, onToken) {
 
       // Send each piece to the terminal immediately
       if (typeof onToken === "function") {
+        if (!onTokenCalled) {
+          ttft = (performance.now() - generationStart) / 1000;
+          onTokenCalled = true;
+        }
         onToken(token);
       }
     }
@@ -160,22 +214,37 @@ export async function askQuestion(prompt, onToken) {
   }
 
   if (doneReason === "length") {
-    console.warn(
-      "\nWarning: The LLM reached its generation limit."
-    );
+    console.warn("\nWarning: The LLM reached its generation limit.");
   }
 
-  const generationTime =
-    (performance.now() - startTime) / 1000;
+  const chatGenerationTime = (performance.now() - generationStart) / 1000;
+  const runTime = (performance.now() - embedStart) / 1000;
 
   // Return the generated response and retrieved sources
   return {
-    response: fullResponse,
     sources: context.result.points.map((point) => ({
       id: point.payload.chunk_id ?? point.id,
       url: point.payload.source_url,
       text: point.payload.text,
     })),
-    time: generationTime,
+    times: {
+      embedTime: embedTime,
+      dbQueryTime: dbQueryTime,
+      ttft: ttft,
+      chatGenerationTime: chatGenerationTime,
+      runTime: runTime,
+    },
+    messageHistory: [
+      ...messages.slice(
+        // past conversation history, including user's most recent prompt
+        Math.max(1, messages.length - (MAX_MESSAGE_HISTORY - 1) * 2 - 2),
+        messages.length - 1, // don't include context
+      ),
+      {
+        // llm's most recent response
+        role: "assistant",
+        content: fullResponse,
+      },
+    ],
   };
 }
