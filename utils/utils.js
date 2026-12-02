@@ -6,6 +6,12 @@ export const VECTOR_SIZE = 2560;
 // chat model constants
 export const CHAT_MODEL = "qwen3.5:4b";
 
+// rewriter model
+export const REWRITER_MODEL = "qwen3.5:0.8b";
+
+// export models to load
+export const LOAD_MODELS = [EMBEDDING_MODEL, CHAT_MODEL, REWRITER_MODEL];
+
 // vector db constants
 export const QDRANT_URL = "http://127.0.0.1:6333";
 export const COLLECTION = "pawgo_dogcare";

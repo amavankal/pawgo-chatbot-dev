@@ -1,7 +1,6 @@
 import {
   isOllamaServerRunning,
-  EMBEDDING_MODEL,
-  CHAT_MODEL,
+  LOAD_MODELS,
   OLLAMA_URL,
   requestJSON,
 } from "../utils/utils.js";
@@ -65,26 +64,17 @@ async function main() {
   // Check available models
   const models = await requestJSON(OLLAMA_URL + "/api/tags");
 
-  // check if embedding model exists first, then pull
-  if (
-    models.models.length > 0 &&
-    models.models.some((model) => model.model === EMBEDDING_MODEL)
-  )
-    console.log(SETUP_PREFIX + `${EMBEDDING_MODEL} already pulled. Yay!`);
-  else {
-    console.log(`${SETUP_PREFIX} Pulling ${EMBEDDING_MODEL}...`);
-    await run("ollama", ["pull", EMBEDDING_MODEL]);
-  }
-
-  // check if chat model exists first, then pull
-  if (
-    models.models.length > 0 &&
-    models.models.some((model) => model.model === CHAT_MODEL)
-  )
-    console.log(`${SETUP_PREFIX} ${CHAT_MODEL} already pulled. Yay!`);
-  else {
-    console.log(`${SETUP_PREFIX} Pulling ${CHAT_MODEL}...`);
-    await run("ollama", ["pull", CHAT_MODEL]);
+  // load models
+  for (const load_model of LOAD_MODELS) {
+    if (
+      models.models.length > 0 &&
+      models.models.some((model) => model.model === load_model)
+    )
+      console.log(SETUP_PREFIX + `${load_model} already pulled. Yay!`);
+    else {
+      console.log(`${SETUP_PREFIX} Pulling ${load_model}...`);
+      await run("ollama", ["pull", load_model]);
+    }
   }
 
   // Log completion

@@ -5,6 +5,7 @@ import {
   QDRANT_URL,
   COLLECTION,
   CHAT_MODEL,
+  REWRITER_MODEL,
 } from "../utils/utils.js";
 import { readFile } from "node:fs/promises";
 
@@ -17,6 +18,12 @@ const SYSTEM_PROMPT = (
 ).toString();
 const DOCUMENT_FORMAT = (
   await readFile(new URL("./context/document-format.txt", import.meta.url))
+).toString();
+
+const REWRITER_SYSTEM_PROMPT = (
+  await readFile(
+    new URL("./context/query-rewriter-system-prompt.txt", import.meta.url),
+  )
 ).toString();
 
 /**
@@ -56,9 +63,6 @@ const DOCUMENT_FORMAT = (
  *  - the last message object is the chatbot's most recent response
  */
 export async function askQuestion(prompt, onToken, messageHistory = []) {
-  // START EMBEDDING / OVERALL TIMER
-  const embedStart = performance.now();
-
   // clean message history
   if (!Array.isArray(messageHistory)) messageHistory = [];
 
@@ -67,13 +71,22 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
       typeof value === "object" && "role" in value && "content" in value,
   );
 
-  // 1: embed user's question
+  // rewrite user's query w/ message history
+  console.log("Rewriting query...");
+  const rewritten_prompt = await rewriteQuery(prompt, messageHistory);
+
+  console.log("REWRITTEN QUERY: " + rewritten_prompt);
+
+  // START EMBEDDING / OVERALL TIMER
+  const embedStart = performance.now();
+
+  // 1: embed rewritten user's question
   const embeddingResponse = await requestJSON(OLLAMA_URL + "/api/embed", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: EMBEDDING_MODEL,
-      input: prompt,
+      input: rewritten_prompt,
       // Fail on overlong input instead of embedding a silently truncated chunk.
       truncate: false,
     }),
@@ -86,6 +99,8 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
   const queryStart = performance.now();
 
   // 2: query Qdrant to find relevant context
+  // it will consider all past user prompts, via rewritten_query
+  console.log("Retrieving context...");
   const context = await requestJSON(
     `${QDRANT_URL}/collections/${COLLECTION}/points/query`,
     {
@@ -131,14 +146,14 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
   console.log("Querying chat model...");
 
   const generationStart = performance.now();
-  let ttft = 0;
+  let ttft = undefined;
 
   const llmResponse = await fetch(OLLAMA_URL + "/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: CHAT_MODEL,
-      messages,
+      messages: messages,
       think: false,
       stream: true,
       keep_alive: "30m",
@@ -164,7 +179,6 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
   let buffer = "";
   let fullResponse = "";
   let doneReason = "";
-  let onTokenCalled = false;
 
   function processLine(line) {
     if (!line.trim()) return;
@@ -177,10 +191,9 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
 
       // Send each piece to the terminal immediately
       if (typeof onToken === "function") {
-        if (!onTokenCalled) {
+        if (!ttft)
           ttft = (performance.now() - generationStart) / 1000;
-          onTokenCalled = true;
-        }
+
         onToken(token);
       }
     }
@@ -247,4 +260,87 @@ export async function askQuestion(prompt, onToken, messageHistory = []) {
       },
     ],
   };
+}
+
+export async function rewriteQuery(prompt, messageHistory) {
+  // extract past queries
+  const pastQueries = (messageHistory ?? [])
+    .filter((msg) => msg.role === "user")
+    .map((msg) => `- ${msg.content}`)
+    .join("\n");
+
+  // if no past queries, return the regular old prompt
+  if (!pastQueries) return prompt;
+
+  // extract the most recent question, if it exists
+  const lastQuestion = extractLastAssistantQuestion(messageHistory);
+
+  // log past queries
+  console.log("Past queries: " + pastQueries);
+  console.log("LLM question: " + lastQuestion);
+  console.log("Current query: " + prompt);
+
+  // generate rewritten query
+  const queryResponse = await fetch(OLLAMA_URL + "/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: REWRITER_MODEL,
+      prompt: REWRITER_SYSTEM_PROMPT.replace(
+        "$CURRENT_QUERY$",
+        () => `- ${prompt}`,
+      )
+        .replace("$PAST_QUERIES$", pastQueries)
+        .replace("$LLM_QUESTION$", () => `- ${lastQuestion}`),
+      think: false,
+      stream: false,
+      keep_alive: "30m",
+      options: {
+        num_ctx: 4096, // context can be left a bit high for system prompt
+        num_predict: 80, // this shouldn't need to generate too many tokens
+        temperature: 0.1, // low temp = stay predictable
+      },
+    }),
+  });
+
+  // handle errors
+  if (!queryResponse.ok) {
+    throw new Error(await queryResponse.text());
+  }
+
+  // return response
+  const data = await queryResponse.json();
+  return data.response.trim();
+}
+
+/**
+ * Extract the last question from the most recent llm response
+ *  using heuristics lollz
+ * @param messageHistory array of messages in history
+ * @returns the last question or "" if none found
+ */
+function extractLastAssistantQuestion(messageHistory = []) {
+  const lastAssistantMessage = [...messageHistory]
+    .reverse()
+    .find((msg) => msg.role === "assistant");
+
+  // if no recent assistant question return nothing
+  if (!lastAssistantMessage) return "";
+
+  // find question using question marks lol
+  const content = lastAssistantMessage.content;
+  const lastQuestionMark = content.lastIndexOf("?");
+
+  if (lastQuestionMark === -1) return "";
+
+  // find beginning of sentence using heuristics.
+  const precedingText = content.slice(0, lastQuestionMark);
+  const sentenceStart = Math.max(
+    precedingText.lastIndexOf("."),
+    precedingText.lastIndexOf("!"),
+    precedingText.lastIndexOf("?"),
+    0,
+  );
+
+  return content.slice(sentenceStart + 1, lastQuestionMark + 1).trim();
 }
